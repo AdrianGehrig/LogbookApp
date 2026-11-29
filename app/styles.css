@@ -319,7 +319,7 @@ input.mark-input.c-none { background: var(--surface-2); border-color: var(--line
 .horse .leg { transform-box: fill-box; transform-origin: 50% 8%; }
 .horse.walking .leg-a { animation: trot-a 0.42s linear infinite; }
 .horse.walking .leg-b { animation: trot-b 0.42s linear infinite; }
-.horse .jaw { transform-box: fill-box; transform-origin: 0% 0%; }
+.horse .jaw { transform-box: fill-box; transform-origin: 0% 39%; }
 .horse.eating .jaw { animation: chomp 0.2s ease-in-out infinite alternate; }
 @keyframes chomp { from { transform: rotate(0deg); } to { transform: rotate(22deg); } }
 .horse .tail { transform-box: fill-box; transform-origin: 85% 6%; transition: transform 0.25s ease-out; }

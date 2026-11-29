@@ -173,8 +173,7 @@ const Celebrate = (() => {
       <g class="leg leg-b"><rect x="48" y="78" width="13" height="34" rx="6" fill="${FOX}"/><rect x="48" y="94" width="13" height="16" rx="5" fill="${WHITE}"/><rect x="47" y="106" width="15" height="9" rx="3" fill="${HOOF}"/></g>
       <g class="leg leg-a"><rect x="82" y="78" width="13" height="34" rx="6" fill="${WHITE}"/><rect x="81" y="106" width="15" height="9" rx="3" fill="${HOOF}"/></g>
       <path d="M113 17 L113 3 L122 14 Z" fill="${FOX}"/>
-      <path d="M124 43 L150 45 L148 55 L127 51 Z" fill="#5a1a1a"/>
-      <g class="jaw"><path d="M117 41 C128 46 139 48 150 46 C153 50 150 56 142 56 C131 55 122 51 115 46 Z" fill="${FOX}"/></g>
+      <g class="jaw"><path d="M116 41 C128 45 139 46 148.8 45 C151.2 49.5 148 55 142 55 C131 54.5 122 51 115 46 Z" fill="${FOX}"/><path d="M116 42 L118 32 L140 34 L147.6 46.6 C139 48.4 126 46.5 116 42 Z" fill="#5a1a1a"/></g>
       <path d="M108 20 C120 10 136 18 147 33 C151 39 152 45 148 46 C136 47 122 44 108 38 Z" fill="${FOX}"/>
       <path d="M125 15 C135 19 143 27 148 35 C150 39 151 43 149 45 L143 44 C142 36 135 26 123 21 Z" fill="${WHITE}"/>
       <circle cx="147" cy="40" r="1.4" fill="${HOOF}"/>
