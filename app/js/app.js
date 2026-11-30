@@ -159,6 +159,7 @@
               <a href="#/edit/${lb.id}">Anpassen</a>
             </nav>
           </div>
+          ${syncRowHtml(lb)}
         </article>`;
     }).join('');
 
@@ -461,7 +462,11 @@
         <button class="card tpl" data-action="use-template" data-key="${t.key}">
           <span class="lb-emoji">${esc(t.emoji)}</span>
           <span class="lb-text"><strong>${esc(t.name || 'Leeres Logbuch')}</strong><span class="lb-status">${esc(t.description)}</span></span>
-        </button>`).join('')}`;
+        </button>`).join('')}
+      <a class="card tpl" href="#/restore">
+        <span class="lb-emoji">☁️</span>
+        <span class="lb-text"><strong>Aus Google Sheets holen</strong><span class="lb-status">Ein gesichertes Logbuch auf dieses Gerät holen.</span></span>
+      </a>`;
   }
 
   function editorView(id) {
@@ -523,6 +528,10 @@
         </div>
       </section>
       ${reminderHtml(d)}
+      <section class="card row">
+        <span class="grow"><strong>☁️ Google Sheets</strong><br><span class="hint">${googleMeta(d.id) ? 'Verbunden' : 'Optional: in deinem Google Drive sichern.'}</span></span>
+        <button class="btn ghost" data-action="save-google">${googleMeta(d.id) ? 'Öffnen' : 'Einrichten'}</button>
+      </section>
       ${questions}
       <button class="btn ghost wide" data-action="q-add">+ Frage hinzufügen</button>
       <button class="btn primary wide" data-action="save-logbook">Speichern</button>
@@ -555,7 +564,7 @@
       </section>`;
   }
 
-  async function saveLogbook() {
+  async function saveLogbook(next = '#/') {
     const d = editorDraft;
     d.name = d.name.trim();
     d.emoji = d.emoji.trim() || '📓';
@@ -592,15 +601,16 @@
       : state.logbooks.concat(d);
     editorDraft = null;
     toast('Gespeichert');
-    go('#/');
+    go(next);
   }
 
   async function deleteLogbook() {
     const d = editorDraft;
     const count = entriesOf(d.id).length;
-    if (!confirm(`„${d.name}" mit ${count} ${count === 1 ? 'Eintrag' : 'Einträgen'} endgültig löschen?`)) return;
+    if (!confirm(`„${d.name}" mit ${count} ${count === 1 ? 'Eintrag' : 'Einträgen'} auf diesem Gerät endgültig löschen?${googleMeta(d.id) ? ' Die Google-Tabelle bleibt erhalten.' : ''}`)) return;
     for (const e of entriesOf(d.id)) await Store.remove('entries', e.id);
     await Store.remove('logbooks', d.id);
+    setGoogleMeta(d.id, null);
     state.entries = state.entries.filter(e => e.logbookId !== d.id);
     state.logbooks = state.logbooks.filter(l => l.id !== d.id);
     editorDraft = null;
@@ -611,7 +621,7 @@
 
   function dataView() {
     return `
-      ${header('Daten', '#/', 'Deine Einträge liegen nur auf diesem Gerät.')}
+      ${header('Daten', '#/', state.logbooks.some(lb => googleMeta(lb.id)) ? 'Deine Einträge liegen auf diesem Gerät und, wo verbunden, in deinem Google Drive.' : 'Deine Einträge liegen nur auf diesem Gerät.')}
       <section class="card">
         <h2>CSV-Export</h2>
         <p class="hint">Eine Tabelle pro Logbuch, z. B. für Excel oder Google Sheets.</p>
@@ -621,18 +631,22 @@
       <section class="card">
         <h2>Backup</h2>
         <p class="hint">Sichert alle Logbücher und Einträge in einer Datei. Damit kannst du sie auch auf ein anderes Gerät übertragen.</p>
-        <button class="btn ghost wide" data-action="export-json">Backup herunterladen</button>
-        <label class="btn ghost wide file">Backup einspielen<input type="file" id="import" accept="application/json,.json" hidden></label>
-      </section>`;
+        <button class="btn ghost wide" data-action="export-json">💾 Backup speichern</button>
+        <label class="btn ghost wide file">📂 Backup einspielen<input type="file" id="import" accept="application/json,.json" hidden></label>
+      </section>
+      <p class="foot-link"><a href="login-test.html">Google-Anmeldung testen</a></p>`;
+  }
+
+  function entryRows(lb, entries, dateCell) {
+    return [['Datum', ...lb.questions.map(q => q.title)]].concat(
+      entries.slice().sort((a, b) => a.date.localeCompare(b.date))
+        .map(e => [dateCell(e.date), ...lb.questions.map(q => answerText(q, e.answers[q.id]))]));
   }
 
   function exportCsv(id) {
     const lb = logbook(id);
     const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-    const rows = [['Datum', ...lb.questions.map(q => q.title)]];
-    entriesOf(id).sort((a, b) => a.date.localeCompare(b.date)).forEach(e => {
-      rows.push([e.date, ...lb.questions.map(q => answerText(q, e.answers[q.id]))]);
-    });
+    const rows = entryRows(lb, entriesOf(id), date => date);
     const csv = '﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n');
     const name = lb.name.replace(/[^\wäöüÄÖÜß-]+/g, '_');
     download(`${name}_${isoDate()}.csv`, csv, 'text/csv;charset=utf-8');
@@ -653,19 +667,222 @@
     if (!data || !Array.isArray(data.logbooks) || !Array.isArray(data.entries)) {
       return toast('Die Datei ist kein gültiges Backup.');
     }
-    // Neuerer Stand gewinnt
+    const n = await mergeData(data.logbooks, data.entries);
+    toast(`${n.logbooks} Logbücher und ${n.entries} Einträge übernommen.`);
+    render();
+  }
+
+  // Neuerer Stand gewinnt
+  async function mergeData(inLogbooks, inEntries) {
     const newer = (incoming, current) => incoming.filter(x => {
       if (!x || !x.id) return false;
       const mine = current.find(c => c.id === x.id);
       return !mine || String(x.updatedAt || '') > String(mine.updatedAt || '');
     });
-    const logbooks = newer(data.logbooks, state.logbooks).filter(l => Array.isArray(l.questions));
-    const entries = newer(data.entries, state.entries).filter(e => e.logbookId && isDate(e.date) && e.answers);
+    const logbooks = newer(inLogbooks, state.logbooks).filter(l => Array.isArray(l.questions));
+    const entries = newer(inEntries, state.entries).filter(e => e.logbookId && isDate(e.date) && e.answers);
     await Store.bulkPut('logbooks', logbooks);
     await Store.bulkPut('entries', entries);
     await load();
-    toast(`${logbooks.length} Logbücher und ${entries.length} Einträge übernommen.`);
-    render();
+    return { logbooks: logbooks.length, entries: entries.length };
+  }
+
+  // ---------- Google Sheets ----------
+  // Je Gerät gemerkt: { fileId, rev, savedAt, logbook: updatedAt, entries: { id: updatedAt } } = Stand der letzten Sicherung.
+
+  function googleMeta(id) {
+    try { return JSON.parse(localStorage.getItem('google:' + id)); } catch (e) { return null; }
+  }
+
+  function setGoogleMeta(id, meta) {
+    try {
+      if (meta) localStorage.setItem('google:' + id, JSON.stringify(meta));
+      else localStorage.removeItem('google:' + id);
+    } catch (e) { console.warn('Google-Stand nicht gespeichert:', e); }
+  }
+
+  const snapshotMeta = (fileId, rev, savedAt, lb, entries) => ({
+    fileId, rev, savedAt, logbook: lb.updatedAt, entries: Object.fromEntries(entries.map(e => [e.id, e.updatedAt])),
+  });
+
+  // Anzahl der Änderungen seit der letzten Sicherung (Einträge, Löschungen, Einstellungen)
+  function googlePending(lb, meta) {
+    const saved = meta.entries || {};
+    const mine = entriesOf(lb.id);
+    const ids = new Set(mine.map(e => e.id));
+    return mine.filter(e => saved[e.id] !== e.updatedAt).length
+      + Object.keys(saved).filter(id => !ids.has(id)).length
+      + (meta.logbook !== lb.updatedAt ? 1 : 0);
+  }
+
+  function pendingText(n) {
+    return n ? `${n} ${n === 1 ? 'Änderung' : 'Änderungen'} noch nicht gesichert` : 'In Google Sheets gesichert';
+  }
+
+  function syncRowHtml(lb) {
+    const meta = googleMeta(lb.id);
+    if (!meta) return '';
+    const n = googlePending(lb, meta);
+    return n
+      ? `<button class="lb-sync" data-action="google-backup" data-id="${lb.id}"><span>☁️ ${pendingText(n)}</span><strong>Jetzt sichern</strong></button>`
+      : `<a class="lb-sync" href="#/google/${lb.id}"><span>☁️ ${pendingText(0)}</span></a>`;
+  }
+
+  function googleView(id) {
+    const lb = logbook(id);
+    if (!lb) return null;
+    const meta = googleMeta(id);
+    const head = header('Google Sheets', '#/', lb.emoji + ' ' + lb.name);
+    if (!meta) {
+      return `
+        ${head}
+        <section class="card">
+          <p>Sichert dieses Logbuch als Tabelle in deinem eigenen Google Drive. Die Einträge bleiben zusätzlich auf diesem Gerät.</p>
+          <p class="hint">Die App sieht nur Tabellen, die sie selbst angelegt hat – keine anderen Dateien in deinem Drive.
+            Den Zugriff kannst du in deinem Google-Konto jederzeit entziehen.</p>
+          <button class="btn primary wide" data-action="google-backup" data-id="${lb.id}">Mit Google sichern</button>
+        </section>`;
+    }
+    return `
+      ${head}
+      <section class="card">
+        <strong>${pendingText(googlePending(lb, meta))}</strong>
+        <p class="hint">${meta.savedAt ? 'Letzte Sicherung: ' + esc(new Date(meta.savedAt).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })) : 'Noch nicht gesichert.'}</p>
+        <button class="btn primary wide" data-action="google-backup" data-id="${lb.id}">Jetzt sichern</button>
+        <a class="btn ghost wide" href="${esc(Google.url(meta.fileId))}" target="_blank" rel="noopener">Tabelle öffnen</a>
+        <p class="hint">Die Tabelle ist zum Ansehen und Auswerten. Änderungen darin werden beim nächsten Sichern überschrieben.</p>
+      </section>
+      <section class="card">
+        <strong>Aus der Tabelle holen</strong>
+        <p class="hint">Übernimmt fehlende und neuere Einträge aus der Tabelle. Hier gelöschte Einträge kommen zurück, wenn sie dort noch stehen.</p>
+        <button class="btn ghost wide" data-action="google-pull" data-file="${esc(meta.fileId)}" data-id="${lb.id}">Aus Tabelle holen</button>
+      </section>
+      <button class="btn danger-ghost wide" data-action="google-disconnect" data-id="${lb.id}">Verbindung trennen</button>`;
+  }
+
+  let restoreList = null;
+
+  function restoreView() {
+    const items = (restoreList || []).map(f => `
+      <button class="card tpl" data-action="google-pull" data-file="${esc(f.id)}">
+        <span class="lb-text"><strong>${esc(f.name)}</strong><span class="lb-status">Zuletzt geändert: ${esc(new Date(f.modifiedTime).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }))}</span></span>
+      </button>`).join('');
+    return `
+      ${header('Aus Google Sheets holen', '#/new')}
+      <section class="card">
+        <p class="hint">Melde dich mit dem Google-Konto an, in dem das Logbuch gesichert ist. Die App sieht nur Tabellen, die sie selbst angelegt hat.</p>
+        <button class="btn ${restoreList ? 'ghost' : 'primary'} wide" data-action="google-list">${restoreList ? 'Neu suchen' : 'Anmelden und suchen'}</button>
+      </section>
+      ${restoreList && !restoreList.length ? '<p class="empty">In diesem Konto gibt es noch keine gesicherten Logbücher.</p>' : items}`;
+  }
+
+  function settingsRows(lb) {
+    const r = Reminders.normalize(lb.reminder);
+    const kind = Celebrate.kinds.find(k => k.key === (lb.animation || 'rocket'));
+    return [
+      ['Logbuch', lb.name],
+      ['Symbol', lb.emoji],
+      ['Abschluss-Button', lb.doneLabel],
+      ['Abschluss-Nachricht', lb.doneMessage],
+      ['Animation', kind ? kind.label : ''],
+      ['Erinnerung', r.enabled ? Reminders.describe(r) : 'Aus'],
+      [],
+      ['Frage', 'Hinweis', 'Antwortart', 'Auswahlmöglichkeiten'],
+      ...lb.questions.map(q => [q.title, q.hint, TYPE_LABELS[q.type] || q.type,
+        q.type === 'summary' ? (q.marks || []).map(m => answerText(q, m)).join(', ') : (q.options || []).join(', ')]),
+      [],
+      ['Hinweis', 'Änderungen in dieser Tabelle werden nicht in die App übernommen und beim nächsten Sichern überschrieben.'],
+    ];
+  }
+
+  // Nur Daten annehmen, die zum Datenmodell passen (IDs landen unverändert im HTML).
+  function checkRemote(remote) {
+    const id = s => typeof s === 'string' && /^[\w-]+$/.test(s);
+    const lb = remote && remote.logbook;
+    const strings = (o, keys) => keys.every(k => typeof o[k] === 'string');
+    return !!lb && id(lb.id) && strings(lb, ['name', 'emoji', 'doneLabel', 'doneMessage', 'createdAt', 'updatedAt'])
+      && Array.isArray(lb.questions) && lb.questions.every(q => q && id(q.id) && strings(q, ['title', 'hint'])
+        && Object.prototype.hasOwnProperty.call(TYPE_LABELS, q.type) && Array.isArray(q.options) && q.options.every(o => typeof o === 'string')
+        && (q.marks === undefined || (Array.isArray(q.marks) && q.marks.every(m => m && strings(m, ['text', 'color'])))))
+      && remote.entries.every(e => e && e.logbookId === lb.id && isDate(e.date) && e.id === `${lb.id}_${e.date}`
+        && e.answers && typeof e.answers === 'object' && strings(e, ['createdAt', 'updatedAt']));
+  }
+
+  // Eine Google-Aktion gleichzeitig; Ergebnis und Fehler als Hinweis.
+  let syncing = false;
+  async function withGoogle(fn) {
+    if (syncing) return toast('Moment, Google arbeitet noch.');
+    try {
+      await Google.signIn();
+      if (syncing) return;
+      syncing = true;
+      toast('Google arbeitet …');
+      const msg = await fn();
+      if (msg) toast(msg);
+    } catch (err) {
+      console.error(err);
+      toast(err.message || 'Das hat nicht geklappt.');
+    } finally {
+      syncing = false;
+      // Nicht mitten in eine Eingabe hinein neu zeichnen
+      if (/^(view-home|view-google|view-restore)$/.test(app.className)) render();
+    }
+  }
+
+  async function googleBackup(id) {
+    const lb = JSON.parse(JSON.stringify(logbook(id)));
+    const entries = JSON.parse(JSON.stringify(entriesOf(id)));
+    let meta = googleMeta(id);
+    let fileId = meta && meta.fileId;
+    if (fileId && !(await Google.exists(fileId))) {
+      if (!confirm('Die Tabelle wurde in diesem Google-Konto nicht gefunden. Sie ist gelöscht, oder du bist mit einem anderen Konto angemeldet.\n\nHier neu sichern?')) return 'Nichts geändert.';
+      meta = fileId = null;
+    }
+    if (!fileId) {
+      const found = await Google.find(id);
+      fileId = found && found.id;
+    }
+    if (fileId) {
+      const remote = await Google.read(fileId);
+      if (remote && remote.corrupt) {
+        if (!confirm('Die App-Daten in der Tabelle sind beschädigt. Mit dem Stand dieses Geräts überschreiben?')) return 'Nichts geändert.';
+      } else if (remote && !(meta && meta.rev === remote.rev)) {
+        // Ein anderes Gerät hat gesichert: Würde etwas verloren gehen?
+        const mine = new Map(entries.map(e => [e.id, e.updatedAt]));
+        const lost = remote.entries.filter(e => !(mine.get(e.id) >= e.updatedAt)).length;
+        const settings = remote.logbook.updatedAt > lb.updatedAt;
+        if (lost || settings) {
+          const what = [lost && `${lost} ${lost === 1 ? 'Eintrag' : 'Einträge'}`, settings && 'neuere Einstellungen'].filter(Boolean).join(' und ');
+          if (!confirm(`Die Tabelle wurde vermutlich von einem anderen Gerät gesichert. Auf diesem Gerät fehlen oder sind älter: ${what}.\n\nTrotzdem überschreiben? Mit „Abbrechen" bleibt alles, wie es ist. Nutze dann zuerst „Aus Tabelle holen".`)) {
+            if (!meta) setGoogleMeta(id, { fileId });
+            go('#/google/' + id);
+            return 'Nichts geändert.';
+          }
+        }
+      }
+    } else {
+      fileId = await Google.create(id, `Logbuch ${lb.emoji} ${lb.name}`);
+    }
+    const rev = uid();
+    await Google.write(fileId, {
+      entries: entryRows(lb, entries, date => ({ date })),
+      settings: settingsRows(lb),
+    }, { logbook: lb, entries }, rev);
+    setGoogleMeta(id, snapshotMeta(fileId, rev, new Date().toISOString(), lb, entries));
+    return 'In Google Sheets gesichert';
+  }
+
+  async function googlePull(fileId, expectedId) {
+    if (!(await Google.exists(fileId))) return 'Die Tabelle wurde in diesem Google-Konto nicht gefunden.';
+    const remote = await Google.read(fileId);
+    if (!remote) return 'In dieser Tabelle ist noch nichts gesichert.';
+    if (remote.corrupt || !checkRemote(remote) || (expectedId && remote.logbook.id !== expectedId)) {
+      return 'Die App-Daten in dieser Tabelle sind beschädigt. Es wurde nichts übernommen.';
+    }
+    const n = await mergeData([remote.logbook], remote.entries);
+    setGoogleMeta(remote.logbook.id, snapshotMeta(fileId, remote.rev, remote.savedAt, remote.logbook, remote.entries));
+    if (!expectedId) go('#/');
+    return `${n.entries} ${n.entries === 1 ? 'Eintrag' : 'Einträge'} übernommen.`;
   }
 
   // ---------- Routing ----------
@@ -673,6 +890,9 @@
   function render() {
     const [view, a, b] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
     if (view !== 'edit') editorDraft = null;
+    if (view !== 'restore') restoreList = null;
+    // Vorab laden, damit das Anmeldefenster direkt beim Tippen aufgeht
+    if (view === 'google' || view === 'restore') Google.load().catch(() => {});
     let html;
     switch (view) {
       case 'log': html = fillView(a, b || isoDate()); break;
@@ -680,6 +900,8 @@
       case 'history': html = historyView(a, b); break;
       case 'new': html = newView(); break;
       case 'edit': html = editorView(a); break;
+      case 'google': html = googleView(a); break;
+      case 'restore': html = restoreView(); break;
       case 'data': html = dataView(); break;
       default: html = homeView();
     }
@@ -786,6 +1008,20 @@
         break;
       }
       case 'save-logbook': await saveLogbook(); break;
+      case 'save-google': await saveLogbook('#/google/' + editorDraft.id); break;
+      case 'google-backup': await withGoogle(() => googleBackup(el.dataset.id)); break;
+      case 'google-pull': await withGoogle(() => googlePull(el.dataset.file, el.dataset.id)); break;
+      case 'google-list':
+        await withGoogle(async () => {
+          restoreList = await Google.list();
+          return `${restoreList.length} ${restoreList.length === 1 ? 'Logbuch' : 'Logbücher'} gefunden`;
+        });
+        break;
+      case 'google-disconnect':
+        if (!confirm('Verbindung auf diesem Gerät trennen? Die Einträge hier und die Tabelle in Google Drive bleiben erhalten.')) return;
+        setGoogleMeta(el.dataset.id, null);
+        render();
+        break;
       case 'delete-logbook': await deleteLogbook(); break;
     }
   });

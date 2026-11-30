@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Login-Test</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0e1220">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    #log { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.82rem/1.5 ui-monospace, Consolas, monospace; }
+    button:disabled { opacity: 0.4; cursor: default; }
+  </style>
+</head>
+<body>
+  <!-- Vorübergehende Testseite für die Google-Anmeldung. Sie liest und ändert keine Logbücher. -->
+  <main id="app">
+    <header class="top">
+      <a class="back" href="./#/data" aria-label="Zurück">‹</a>
+      <div><h1>Login-Test</h1><p class="sub">Deine Logbücher bleiben unberührt.</p></div>
+    </header>
+    <section class="card">
+      <h2>1. Anmelden</h2>
+      <button class="btn primary wide" id="popup" disabled>Weg A: Fenster</button>
+      <button class="btn ghost wide" id="redirect">Weg B: Weiterleitung</button>
+      <p class="hint" id="status">Nicht angemeldet.</p>
+    </section>
+    <section class="card">
+      <h2>2. Tabelle testen</h2>
+      <p class="hint">Legt bei jedem Tippen eine neue Tabelle „Logbuch Login-Test“ in deinem Drive an. Du kannst sie danach selbst löschen.</p>
+      <button class="btn ghost wide" id="create" disabled>Testtabelle anlegen</button>
+      <button class="btn ghost wide" id="list" disabled>Testtabellen suchen</button>
+    </section>
+    <section class="card">
+      <h2>Protokoll</h2>
+      <pre id="log"></pre>
+      <button class="btn ghost wide" id="copy">Protokoll kopieren</button>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Öffentliche Kennung der App, kein Geheimnis. Ein Clientschlüssel gehört nicht hierher.
+      const CLIENT_ID = '886868270269-juhbs3hiifqc4c1us62rn97u547fj88d.apps.googleusercontent.com';
+      const SCOPE = 'https://www.googleapis.com/auth/drive.file';   // nur von dieser App angelegte oder ihr freigegebene Dateien
+      const REDIRECT_URI = location.origin + location.pathname;
+      const STATE_KEY = 'loginTestState';
+
+      const $ = id => document.getElementById(id);
+      let token = null;        // nur im Arbeitsspeicher, wird nie gespeichert
+      let expiresAt = 0;
+      let client = null;
+
+      function log(msg) {
+        $('log').textContent += `${new Date().toLocaleTimeString('de-DE')}  ${msg}\n`;
+      }
+
+      function useToken(data, way) {
+        if (!String(data.scope || '').split(' ').includes(SCOPE)) {
+          log(`✗ ${way}: angemeldet, aber der Dateizugriff wurde nicht bestätigt.`);
+          return;
+        }
+        token = data.access_token;
+        expiresAt = Date.now() + Number(data.expires_in) * 1000;
+        $('create').disabled = $('list').disabled = false;
+        $('status').textContent = `Angemeldet bis ${new Date(expiresAt).toLocaleTimeString('de-DE')} (${way}).`;
+        log(`✓ ${way}: Zugang erhalten, gültig ${Math.round(data.expires_in / 60)} Minuten.`);
+      }
+
+      // ---------- Weg A: Google-Fenster ----------
+
+      function loadGoogle() {
+        const s = document.createElement('script');
+        s.src = 'https://accounts.google.com/gsi/client';
+        s.async = true;
+        s.onerror = () => log('✗ Google-Skript konnte nicht geladen werden (offline oder blockiert?).');
+        s.onload = () => {
+          client = google.accounts.oauth2.initTokenClient({
+            client_id: CLIENT_ID,
+            scope: SCOPE,
+            prompt: '',
+            callback: r => (r.error ? log(`✗ Weg A: ${r.error}`) : useToken(r, 'Weg A')),
+            error_callback: e => log(`✗ Weg A: ${e.type || 'unbekannter Fehler'}`),
+          });
+          $('popup').disabled = false;
+          log('Google-Skript geladen.');
+        };
+        document.head.appendChild(s);
+      }
+
+      $('popup').onclick = () => {
+        log('Weg A: Fenster wird geöffnet, warte auf Antwort …');
+        client.requestAccessToken();
+      };
+
+      // ---------- Weg B: Weiterleitung ----------
+
+      $('redirect').onclick = () => {
+        const state = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+        try { localStorage.setItem(STATE_KEY, state); } catch (e) { return log('✗ Lokaler Speicher gesperrt.'); }
+        location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+          client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'token', scope: SCOPE, state,
+        });
+      };
+
+      function readRedirect() {
+        const data = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+        if (!data.access_token && !data.error) return;
+        history.replaceState(null, '', location.pathname);   // Zugang sofort aus der Adresszeile entfernen
+        let expected = null;
+        try { expected = localStorage.getItem(STATE_KEY); localStorage.removeItem(STATE_KEY); } catch (e) { /* unten abgefangen */ }
+        if (!expected || data.state !== expected) return log('✗ Weg B: Antwort passt nicht zur Anfrage (evtl. in einem anderen Fenster gelandet).');
+        if (data.error) return log(`✗ Weg B: ${data.error}`);
+        useToken(data, 'Weg B');
+      }
+
+      // ---------- Tabelle ----------
+
+      async function api(method, url, body) {
+        if (Date.now() >= expiresAt) throw new Error('Zugang abgelaufen, bitte neu anmelden.');
+        const res = await fetch(url, {
+          method,
+          headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`${res.status} ${(data.error && data.error.message) || res.statusText}`);
+        return data;
+      }
+
+      const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
+      const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+
+      async function step(button, fn) {
+        button.disabled = true;
+        try { await fn(); } catch (e) { log('✗ ' + e.message); }
+        button.disabled = false;
+      }
+
+      $('create').onclick = ev => step(ev.currentTarget, async () => {
+        const sheet = await api('POST', SHEETS, {
+          properties: { title: 'Logbuch Login-Test', locale: 'de_DE' },
+          sheets: [{ properties: { title: 'Einträge' } }],
+        });
+        log('✓ Tabelle angelegt.');
+        const range = encodeURIComponent('Einträge!A1:B2');
+        const base = `${SHEETS}/${sheet.spreadsheetId}/values/${range}`;
+        const values = [['Datum', 'Tagesfazit'], ['Test', '😄']];
+        await api('PUT', base + '?valueInputOption=RAW', { values });
+        log('✓ Geschrieben.');
+        const back = await api('GET', base);
+        log(JSON.stringify(back.values) === JSON.stringify(values) ? '✓ Zurückgelesen, stimmt überein.' : '✗ Zurückgelesen, weicht ab.');
+        await api('PATCH', `${DRIVE}/${sheet.spreadsheetId}?fields=id`, { appProperties: { logbuchTest: '1' } });
+        log('✓ Als Logbuch-Testtabelle markiert.');
+      });
+
+      $('list').onclick = ev => step(ev.currentTarget, async () => {
+        const params = new URLSearchParams({
+          q: "trashed = false and appProperties has { key='logbuchTest' and value='1' }",
+          fields: 'files(id,name)',
+        });
+        const data = await api('GET', `${DRIVE}?${params}`);
+        log(`✓ ${data.files.length} Testtabelle(n) gefunden.`);
+      });
+
+      $('copy').onclick = async () => {
+        try {
+          await navigator.clipboard.writeText($('log').textContent);
+          $('copy').textContent = 'Kopiert';
+        } catch (e) { $('copy').textContent = 'Bitte von Hand markieren'; }
+        setTimeout(() => { $('copy').textContent = 'Protokoll kopieren'; }, 2000);
+      };
+
+      const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+      log(`${installed ? 'Installierte App' : 'Browser'} · ${navigator.userAgent}`);
+      readRedirect();
+      loadGoogle();
+    })();
+  </script>
+</body>
+</html>

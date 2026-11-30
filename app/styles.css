@@ -101,6 +101,13 @@ a { color: var(--blue); text-decoration: none; }
   padding: 10px 16px; border-top: 1px solid var(--line); font-size: 0.9rem;
 }
 .lb-foot nav { display: flex; gap: 16px; }
+.lb-sync {
+  display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 16px; cursor: pointer;
+  border: 0; border-top: 1px solid var(--line); background: none; text-align: left; text-decoration: none;
+  font: inherit; font-size: 0.82rem; color: var(--muted);
+}
+.lb-sync strong { color: var(--blue); white-space: nowrap; }
+a.tpl { text-decoration: none; }
 .dots { display: flex; gap: 6px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
 .dot.on { background: var(--accent); }
