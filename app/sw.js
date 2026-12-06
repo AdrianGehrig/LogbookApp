@@ -1,5 +1,5 @@
 // Bei jeder Änderung an ausgelieferten Dateien hochzählen.
-const CACHE = 'logbook-v12';
+const CACHE = 'logbook-v13';
 const FILES = [
   './',
   'index.html',

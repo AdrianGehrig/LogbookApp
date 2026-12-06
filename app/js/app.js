@@ -740,22 +740,19 @@
           <p>Sichert dieses Logbuch als Tabelle in deinem eigenen Google Drive. Die Einträge bleiben zusätzlich auf diesem Gerät.</p>
           <p class="hint">Die App sieht nur Tabellen, die sie selbst angelegt hat – keine anderen Dateien in deinem Drive.
             Den Zugriff kannst du in deinem Google-Konto jederzeit entziehen.</p>
-          <button class="btn primary wide" data-action="google-backup" data-id="${lb.id}">Mit Google sichern</button>
+          <button class="btn primary wide" data-action="google-backup" data-id="${lb.id}">☁️ Mit Google sichern</button>
         </section>`;
     }
     return `
       ${head}
       <section class="card">
-        <strong>${pendingText(googlePending(lb, meta))}</strong>
+        <strong>☁️ ${pendingText(googlePending(lb, meta))}</strong>
         <p class="hint">${meta.savedAt ? 'Letzte Sicherung: ' + esc(new Date(meta.savedAt).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })) : 'Noch nicht gesichert.'}</p>
-        <button class="btn primary wide" data-action="google-backup" data-id="${lb.id}">Jetzt sichern</button>
-        <a class="btn ghost wide" href="${esc(Google.url(meta.fileId))}" target="_blank" rel="noopener">Tabelle öffnen</a>
+        <button class="btn primary wide" data-action="google-backup" data-id="${lb.id}">⬆️☁️ Jetzt sichern</button>
+        <p class="hint">Holt zuerst, was ein anderes Gerät gesichert hat, und lädt dann alles hoch. Ist ein Tag auf beiden
+          Geräten bearbeitet, gilt der zuletzt gespeicherte.</p>
+        <a class="btn ghost wide" href="${esc(Google.url(meta.fileId))}" target="_blank" rel="noopener">📊 Tabelle öffnen</a>
         <p class="hint">Die Tabelle ist zum Ansehen und Auswerten. Änderungen darin werden beim nächsten Sichern überschrieben.</p>
-      </section>
-      <section class="card">
-        <strong>Aus der Tabelle holen</strong>
-        <p class="hint">Übernimmt fehlende und neuere Einträge aus der Tabelle. Hier gelöschte Einträge kommen zurück, wenn sie dort noch stehen.</p>
-        <button class="btn ghost wide" data-action="google-pull" data-file="${esc(meta.fileId)}" data-id="${lb.id}">Aus Tabelle holen</button>
       </section>
       <button class="btn danger-ghost wide" data-action="google-disconnect" data-id="${lb.id}">Verbindung trennen</button>`;
   }
@@ -765,6 +762,7 @@
   function restoreView() {
     const items = (restoreList || []).map(f => `
       <button class="card tpl" data-action="google-pull" data-file="${esc(f.id)}">
+        <span class="lb-emoji">☁️⬇️</span>
         <span class="lb-text"><strong>${esc(f.name)}</strong><span class="lb-status">Zuletzt geändert: ${esc(new Date(f.modifiedTime).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }))}</span></span>
       </button>`).join('');
     return `
@@ -829,9 +827,31 @@
     }
   }
 
+  // Abgleich mit der Tabelle, dann alles hochladen. Lücken werden in beide Richtungen gefüllt,
+  // bei einem Tag auf beiden Seiten gewinnt der neuere Stand. Der Stand der letzten Sicherung (meta.entries)
+  // zeigt, ob ein fehlender Eintrag gelöscht wurde oder nur noch nicht übertragen ist.
+  function mergeWithRemote(base, local, remote) {
+    const L = new Map(local.map(e => [e.id, e]));
+    const R = new Map(remote.map(e => [e.id, e]));
+    const merged = [];
+    let fromRemote = 0, deleted = 0;
+    new Set([...L.keys(), ...R.keys()]).forEach(id => {
+      const l = L.get(id), r = R.get(id);
+      if (l && r) {
+        if (r.updatedAt > l.updatedAt) { merged.push(r); fromRemote++; } else merged.push(l);
+      } else if (l) {
+        if (base[id] === l.updatedAt) deleted++;            // auf einem anderen Gerät gelöscht, hier unverändert
+        else merged.push(l);
+      } else if (base[id] !== r.updatedAt) {                // hier fehlt er, gelöscht wurde er hier nicht
+        merged.push(r); fromRemote++;
+      } else deleted++;                                     // hier gelöscht
+    });
+    return { merged, fromRemote, deleted };
+  }
+
   async function googleBackup(id) {
-    const lb = JSON.parse(JSON.stringify(logbook(id)));
-    const entries = JSON.parse(JSON.stringify(entriesOf(id)));
+    let lb = JSON.parse(JSON.stringify(logbook(id)));
+    const local = JSON.parse(JSON.stringify(entriesOf(id)));
     let meta = googleMeta(id);
     let fileId = meta && meta.fileId;
     if (fileId && !(await Google.exists(fileId))) {
@@ -842,23 +862,22 @@
       const found = await Google.find(id);
       fileId = found && found.id;
     }
+    let entries = local;
+    let report = '';
     if (fileId) {
       const remote = await Google.read(fileId);
-      if (remote && remote.corrupt) {
+      if (remote && (remote.corrupt || !checkRemote(remote) || remote.logbook.id !== id)) {
         if (!confirm('Die App-Daten in der Tabelle sind beschädigt. Mit dem Stand dieses Geräts überschreiben?')) return 'Nichts geändert.';
-      } else if (remote && !(meta && meta.rev === remote.rev)) {
-        // Ein anderes Gerät hat gesichert: Würde etwas verloren gehen?
-        const mine = new Map(entries.map(e => [e.id, e.updatedAt]));
-        const lost = remote.entries.filter(e => !(mine.get(e.id) >= e.updatedAt)).length;
-        const settings = remote.logbook.updatedAt > lb.updatedAt;
-        if (lost || settings) {
-          const what = [lost && `${lost} ${lost === 1 ? 'Eintrag' : 'Einträge'}`, settings && 'neuere Einstellungen'].filter(Boolean).join(' und ');
-          if (!confirm(`Die Tabelle wurde vermutlich von einem anderen Gerät gesichert. Auf diesem Gerät fehlen oder sind älter: ${what}.\n\nTrotzdem überschreiben? Mit „Abbrechen" bleibt alles, wie es ist. Nutze dann zuerst „Aus Tabelle holen".`)) {
-            if (!meta) setGoogleMeta(id, { fileId });
-            go('#/google/' + id);
-            return 'Nichts geändert.';
-          }
-        }
+      } else if (remote) {
+        const base = (meta && meta.fileId === fileId && meta.entries) || {};
+        const result = mergeWithRemote(base, local, remote.entries);
+        entries = result.merged;
+        if (remote.logbook.updatedAt > lb.updatedAt) lb = remote.logbook;
+        await applyLocally(id, local, entries, lb);
+        report = [
+          result.fromRemote && `${result.fromRemote} ${result.fromRemote === 1 ? 'Eintrag' : 'Einträge'} aus der Tabelle übernommen`,
+          result.deleted && `${result.deleted} gelöscht`,
+        ].filter(Boolean).join(', ');
       }
     } else {
       fileId = await Google.create(id, `Logbuch ${lb.emoji} ${lb.name}`);
@@ -869,7 +888,21 @@
       settings: settingsRows(lb),
     }, { logbook: lb, entries }, rev);
     setGoogleMeta(id, snapshotMeta(fileId, rev, new Date().toISOString(), lb, entries));
-    return 'In Google Sheets gesichert';
+    return 'In Google Sheets gesichert' + (report ? ' · ' + report : '');
+  }
+
+  // Ergebnis des Abgleichs auf diesem Gerät speichern. Was während des Abgleichs hier geändert wurde, bleibt.
+  async function applyLocally(id, before, merged, lb) {
+    const was = new Map(before.map(e => [e.id, e.updatedAt]));
+    const now = new Map(entriesOf(id).map(e => [e.id, e.updatedAt]));
+    const keep = new Set(merged.map(e => e.id));
+    const put = merged.filter(e => !now.has(e.id) ? !was.has(e.id) : e.updatedAt > now.get(e.id));
+    const remove = [...was.keys()].filter(eid => !keep.has(eid) && now.get(eid) === was.get(eid));
+    if (put.length) await Store.bulkPut('entries', put);
+    for (const eid of remove) await Store.remove('entries', eid);
+    const mine = logbook(id);
+    if (mine && lb.updatedAt > mine.updatedAt) await Store.put('logbooks', lb);
+    await load();
   }
 
   async function googlePull(fileId, expectedId) {
